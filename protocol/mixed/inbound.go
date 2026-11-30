@@ -92,6 +92,20 @@ func (h *Inbound) Start(stage adapter.StartStage) error {
 	return h.listener.Start()
 }
 
+// TCPListenAddr returns the bound TCP address, including the port assigned
+// when listen_port is zero. It returns nil before the listener starts.
+// Read it after Start completes and before Close begins.
+func (h *Inbound) TCPListenAddr() net.Addr {
+	if h == nil || h.listener == nil {
+		return nil
+	}
+	tcpListener := h.listener.TCPListener()
+	if tcpListener == nil {
+		return nil
+	}
+	return tcpListener.Addr()
+}
+
 func (h *Inbound) Close() error {
 	return common.Close(
 		h.listener,
