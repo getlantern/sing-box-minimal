@@ -202,6 +202,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 			DisablePathMTUDiscovery: options.DisablePathMTUDiscovery,
 		},
 		IgnoreClientBandwidth: options.IgnoreClientBandwidth,
+		SessionIdleTimeout:    time.Duration(options.SessionIdleTimeout),
 		UDPTimeout:            udpTimeout,
 		Handler:               inbound,
 		MasqueradeHandler:     masqueradeHandler,
