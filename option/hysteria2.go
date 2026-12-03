@@ -21,6 +21,10 @@ type Hysteria2InboundOptions struct {
 	Obfs                  *Hysteria2Obfs  `json:"obfs,omitempty"`
 	Users                 []Hysteria2User `json:"users,omitempty"`
 	IgnoreClientBandwidth bool            `json:"ignore_client_bandwidth,omitempty"`
+	// SessionIdleTimeout closes a connection that has had no open TCP stream or
+	// UDP session for this long, even while QUIC keep-alives continue. Zero
+	// disables it.
+	SessionIdleTimeout badoption.Duration `json:"session_idle_timeout,omitempty"`
 	InboundTLSOptionsContainer
 	QUICOptions
 	Masquerade  *Hysteria2Masquerade   `json:"masquerade,omitempty"`
