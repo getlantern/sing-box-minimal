@@ -293,12 +293,19 @@ func TestHandshakeDeadlineClearedAfterHandoff(t *testing.T) {
 			}
 			_, err = ssClient.Write([]byte("later"))
 			require.NoError(t, err)
-			select {
-			case <-reads:
-			case err := <-failed:
-				t.Fatalf("read after idle failed: %v", err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("payload sent after the deadline did not arrive")
+			var later []byte
+			for len(later) == 0 || (v.mode.name != "relay" && len(later) < len("later")) {
+				select {
+				case chunk := <-reads:
+					later = append(later, chunk...)
+				case err := <-failed:
+					t.Fatalf("read after idle failed: %v", err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("payload sent after the deadline did not arrive")
+				}
+			}
+			if v.mode.name != "relay" {
+				require.Equal(t, "later", string(later))
 			}
 		})
 	}
@@ -362,8 +369,8 @@ func TestHandshakeDeadlineJitter(t *testing.T) {
 
 	// timeout+jitter can exceed the largest Duration; the deadline must
 	// still land after now+timeout rather than wrap around.
-	// With timeout = 3/8 of it, any jitter above 1/4 of the largest Duration
-	// overflows a sum, so most of these draws would.
+	// With timeout at 3/4 of the largest Duration, any jitter above about
+	// 1/4 of it overflows a sum, so most of these draws would.
 	huge := time.Duration(3 << 61)
 	for range 32 {
 		require.False(t, handshakeDeadline(now, huge).Before(now.Add(huge)))
