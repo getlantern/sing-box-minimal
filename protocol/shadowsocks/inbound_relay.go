@@ -35,6 +35,8 @@ type RelayInbound struct {
 	listener     *listener.Listener
 	service      *shadowaead_2022.RelayService[int]
 	destinations []option.ShadowsocksDestination
+
+	handshakeTimeout time.Duration
 }
 
 func newRelayInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksInboundOptions) (*RelayInbound, error) {
@@ -44,6 +46,8 @@ func newRelayInbound(ctx context.Context, router adapter.Router, logger log.Cont
 		router:       uot.NewRouter(router, logger),
 		logger:       logger,
 		destinations: options.Destinations,
+
+		handshakeTimeout: resolveHandshakeTimeout(options.HandshakeTimeout),
 	}
 	var err error
 	inbound.router, err = mux.NewRouterWithOptions(inbound.router, logger, common.PtrValueOrDefault(options.Multiplex))
@@ -99,10 +103,14 @@ func (h *RelayInbound) Close() error {
 
 //nolint:staticcheck
 func (h *RelayInbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	err := h.service.NewConnection(ctx, conn, adapter.UpstreamMetadata(metadata))
+	ctx, serviceConn := startHandshake(ctx, conn, h.handshakeTimeout)
+	err := h.service.NewConnection(ctx, serviceConn, adapter.UpstreamMetadata(metadata))
+	if err != nil {
+		finishHandshake(ctx, h.logger)
+	}
 	N.CloseOnHandshakeFailure(conn, onClose, err)
 	if err != nil {
-		if E.IsClosedOrCanceled(err) {
+		if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {
 			h.logger.DebugContext(ctx, "connection closed: ", err)
 		} else {
 			h.logger.ErrorContext(ctx, E.Cause(err, "process connection from ", metadata.Source))
@@ -119,6 +127,7 @@ func (h *RelayInbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 }
 
 func (h *RelayInbound) newConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {
+	finishHandshake(ctx, h.logger)
 	destinationIndex, loaded := auth.UserFromContext[int](ctx)
 	if !loaded {
 		return os.ErrInvalid

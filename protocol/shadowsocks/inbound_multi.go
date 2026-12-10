@@ -42,6 +42,8 @@ type MultiInbound struct {
 	service  shadowsocks.MultiService[int]
 	users    []option.ShadowsocksUser
 	tracker  adapter.SSMTracker
+
+	handshakeTimeout time.Duration
 }
 
 func newMultiInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksInboundOptions) (*MultiInbound, error) {
@@ -50,6 +52,8 @@ func newMultiInbound(ctx context.Context, router adapter.Router, logger log.Cont
 		ctx:     ctx,
 		router:  uot.NewRouter(router, logger),
 		logger:  logger,
+
+		handshakeTimeout: resolveHandshakeTimeout(options.HandshakeTimeout),
 	}
 	var err error
 	inbound.router, err = mux.NewRouterWithOptions(inbound.router, logger, common.PtrValueOrDefault(options.Multiplex))
@@ -139,10 +143,14 @@ func (h *MultiInbound) UpdateUsers(users []string, uPSKs []string) error {
 
 //nolint:staticcheck
 func (h *MultiInbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	err := h.service.NewConnection(ctx, conn, adapter.UpstreamMetadata(metadata))
+	ctx, serviceConn := startHandshake(ctx, conn, h.handshakeTimeout)
+	err := h.service.NewConnection(ctx, serviceConn, adapter.UpstreamMetadata(metadata))
+	if err != nil {
+		finishHandshake(ctx, h.logger)
+	}
 	N.CloseOnHandshakeFailure(conn, onClose, err)
 	if err != nil {
-		if E.IsClosedOrCanceled(err) {
+		if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {
 			h.logger.DebugContext(ctx, "connection closed: ", err)
 		} else {
 			h.logger.ErrorContext(ctx, E.Cause(err, "process connection from ", metadata.Source))
@@ -159,6 +167,7 @@ func (h *MultiInbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 }
 
 func (h *MultiInbound) newConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {
+	finishHandshake(ctx, h.logger)
 	userIndex, loaded := auth.UserFromContext[int](ctx)
 	if !loaded {
 		return os.ErrInvalid

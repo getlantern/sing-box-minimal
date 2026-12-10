@@ -6836,6 +6836,9 @@
             },
             "managed": {
               "type": "boolean"
+            },
+            "handshake_timeout": {
+              "$ref": "#/$defs/Duration"
             }
           },
           "required": [
