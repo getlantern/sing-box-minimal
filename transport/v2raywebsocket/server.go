@@ -37,6 +37,7 @@ type Server struct {
 	path                string
 	maxEarlyData        uint32
 	earlyDataHeaderName string
+	clientIPHeader      string
 	upgrader            ws.HTTPUpgrader
 }
 
@@ -49,6 +50,7 @@ func NewServer(ctx context.Context, logger logger.ContextLogger, options option.
 		path:                options.Path,
 		maxEarlyData:        options.MaxEarlyData,
 		earlyDataHeaderName: options.EarlyDataHeaderName,
+		clientIPHeader:      options.ClientIPHeader,
 		upgrader: ws.HTTPUpgrader{
 			Timeout: C.TCPTimeout,
 			Header:  options.Headers.Build(),
@@ -110,12 +112,27 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		s.invalidRequest(writer, request, 0, E.Cause(err, "upgrade websocket connection"))
 		return
 	}
-	source := sHttp.SourceAddress(request)
+	source := s.sourceAddress(request)
 	conn = NewConn(wsConn, source, ws.StateServerSide)
 	if len(earlyData) > 0 {
 		conn = bufio.NewCachedConn(conn, buf.As(earlyData))
 	}
 	s.handler.NewConnectionEx(v2rayhttp.DupContext(request.Context()), conn, source, M.Socksaddr{}, nil)
+}
+
+// sourceAddress is the client's address. With clientIPHeader set, it comes
+// from that header, falling back to the connection's own address, and
+// X-Forwarded-For is ignored: a proxy such as Cloudflare appends to an
+// X-Forwarded-For the client sent, so its first entry is the client's choice.
+func (s *Server) sourceAddress(request *http.Request) M.Socksaddr {
+	if s.clientIPHeader == "" {
+		return sHttp.SourceAddress(request)
+	}
+	address := M.ParseSocksaddr(request.RemoteAddr)
+	if addr := M.ParseAddr(strings.TrimSpace(request.Header.Get(s.clientIPHeader))); addr.IsValid() {
+		address.Addr = addr
+	}
+	return address.Unwrap()
 }
 
 func (s *Server) invalidRequest(writer http.ResponseWriter, request *http.Request, statusCode int, err error) {

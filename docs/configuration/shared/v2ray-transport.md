@@ -106,7 +106,8 @@ The default timeout duration is 15 seconds.
   "path": "",
   "headers": {},
   "max_early_data": 0,
-  "early_data_header_name": ""
+  "early_data_header_name": "",
+  "client_ip_header": ""
 }
 ```
 
@@ -133,6 +134,12 @@ Early data is sent in path instead of header by default.
 To be compatible with Xray-core, set this to `Sec-WebSocket-Protocol`.
 
 It needs to be consistent with the server.
+
+#### client_ip_header
+
+Server only. The request header the client's address is taken from, such as `CF-Connecting-IP` behind Cloudflare.
+
+When set, `X-Forwarded-For` is ignored, and the connection's own address is used if the header is missing or not an IP address. Set it only when every connection arrives through the proxy that sets the header, since anyone else can send it.
 
 ### QUIC
 

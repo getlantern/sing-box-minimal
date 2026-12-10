@@ -96,6 +96,7 @@ type V2RayWebsocketOptions struct {
 	Headers             badoption.HTTPHeader `json:"headers,omitempty"`
 	MaxEarlyData        uint32               `json:"max_early_data,omitempty"`
 	EarlyDataHeaderName string               `json:"early_data_header_name,omitempty"`
+	ClientIPHeader      string               `json:"client_ip_header,omitempty"`
 }
 
 type V2RayQUICOptions struct{}
