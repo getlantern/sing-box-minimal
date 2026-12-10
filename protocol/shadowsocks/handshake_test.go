@@ -3,7 +3,6 @@ package shadowsocks
 import (
 	"context"
 	"errors"
-	"math"
 	"net"
 	"sync"
 	"testing"
@@ -207,17 +206,17 @@ func TestHandshakeTimeoutClosesSilentConnection(t *testing.T) {
 	}
 }
 
-// readAll reads conn until it fails, sending each read's byte count, then
-// the error, on the returned channels.
-func readAll(conn net.Conn) (chan int, chan error) {
-	reads := make(chan int, 64)
+// readAll reads conn until it fails, sending each read's bytes, then the
+// error, on the returned channels.
+func readAll(conn net.Conn) (chan []byte, chan error) {
+	reads := make(chan []byte, 64)
 	failed := make(chan error, 1)
 	go func() {
 		buf := make([]byte, 4096)
 		for {
 			n, err := conn.Read(buf)
 			if n > 0 {
-				reads <- n
+				reads <- append([]byte(nil), buf[:n]...)
 			}
 			if err != nil {
 				failed <- err
@@ -260,12 +259,21 @@ func TestHandshakeDeadlineClearedAfterHandoff(t *testing.T) {
 				t.Fatal("connection was not handed off")
 			}
 			reads, failed := readAll(routed)
-			select {
-			case <-reads:
-			case err := <-failed:
-				t.Fatalf("first read failed: %v", err)
-			case <-time.After(5 * time.Second):
-				t.Fatal("first payload did not arrive")
+			// The relay hands off the stream still encrypted for the
+			// destination, so only the other modes deliver plaintext.
+			var first []byte
+			for len(first) == 0 || (v.mode.name != "relay" && len(first) < len("first")) {
+				select {
+				case chunk := <-reads:
+					first = append(first, chunk...)
+				case err := <-failed:
+					t.Fatalf("first read failed: %v", err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("first payload did not arrive")
+				}
+			}
+			if v.mode.name != "relay" {
+				require.Equal(t, "first", string(first))
 			}
 
 			// Idle past the longest possible deadline. One left in place
@@ -354,8 +362,12 @@ func TestHandshakeDeadlineJitter(t *testing.T) {
 
 	// timeout+jitter can exceed the largest Duration; the deadline must
 	// still land after now+timeout rather than wrap around.
-	huge := time.Duration(math.MaxInt64/2 + 1)
-	require.False(t, handshakeDeadline(now, huge).Before(now.Add(huge)))
+	// With timeout = 3/8 of it, any jitter above 1/4 of the largest Duration
+	// overflows a sum, so most of these draws would.
+	huge := time.Duration(3 << 61)
+	for range 32 {
+		require.False(t, handshakeDeadline(now, huge).Before(now.Add(huge)))
+	}
 }
 
 func TestResolveHandshakeTimeout(t *testing.T) {
