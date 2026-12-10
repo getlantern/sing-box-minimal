@@ -1,5 +1,7 @@
 package option
 
+import "github.com/sagernet/sing/common/json/badoption"
+
 type ShadowsocksInboundOptions struct {
 	ListenOptions
 	Network      NetworkList              `json:"network,omitempty"`
@@ -9,6 +11,11 @@ type ShadowsocksInboundOptions struct {
 	Destinations []ShadowsocksDestination `json:"destinations,omitempty"`
 	Multiplex    *InboundMultiplexOptions `json:"multiplex,omitempty"`
 	Managed      bool                     `json:"managed,omitempty"`
+	// HandshakeTimeout bounds how long a TCP connection may stay open before
+	// the client's request header has been read; each connection gets a
+	// random deadline between it and twice it. Zero selects the default;
+	// a negative value disables the deadline.
+	HandshakeTimeout badoption.Duration `json:"handshake_timeout,omitempty"`
 }
 
 type ShadowsocksUser struct {

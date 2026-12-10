@@ -53,6 +53,8 @@ type Inbound struct {
 	logger   logger.ContextLogger
 	listener *listener.Listener
 	service  shadowsocks.Service
+
+	handshakeTimeout time.Duration
 }
 
 func newInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksInboundOptions) (*Inbound, error) {
@@ -61,6 +63,8 @@ func newInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 		ctx:     ctx,
 		router:  uot.NewRouter(router, logger),
 		logger:  logger,
+
+		handshakeTimeout: resolveHandshakeTimeout(options.HandshakeTimeout),
 	}
 	var err error
 	inbound.router, err = mux.NewRouterWithOptions(inbound.router, logger, common.PtrValueOrDefault(options.Multiplex))
@@ -108,10 +112,11 @@ func (h *Inbound) Close() error {
 
 //nolint:staticcheck
 func (h *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	ctx = startHandshake(ctx, conn, h.handshakeTimeout)
 	err := h.service.NewConnection(ctx, conn, adapter.UpstreamMetadata(metadata))
 	N.CloseOnHandshakeFailure(conn, onClose, err)
 	if err != nil {
-		if E.IsClosedOrCanceled(err) {
+		if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {
 			h.logger.DebugContext(ctx, "connection closed: ", err)
 		} else {
 			h.logger.ErrorContext(ctx, E.Cause(err, "process connection from ", metadata.Source))
@@ -128,6 +133,7 @@ func (h *Inbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 }
 
 func (h *Inbound) newConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {
+	finishHandshake(ctx, h.logger)
 	h.logger.InfoContext(ctx, "inbound connection to ", metadata.Destination)
 	metadata.Inbound = h.Tag()
 	metadata.InboundType = h.Type()
