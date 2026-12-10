@@ -12,6 +12,7 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
+	"github.com/sagernet/sing/common/bufio/deadline"
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/json/badoption"
 	M "github.com/sagernet/sing/common/metadata"
@@ -21,8 +22,9 @@ import (
 )
 
 const (
-	testMethod   = "2022-blake3-aes-128-gcm"
-	testPassword = "8JCsPssfgS8tiRwiMlhARg=="
+	testMethod = "2022-blake3-aes-128-gcm"
+	testPSK    = "8JCsPssfgS8tiRwiMlhARg=="
+	testUPSK   = "PCD2Z4o12bKUoFa3cC97Hw=="
 )
 
 // recordingRouter hands each routed connection to the test.
@@ -46,18 +48,64 @@ func (r *recordingRouter) RouteConnectionEx(_ context.Context, conn net.Conn, _ 
 func (r *recordingRouter) RoutePacketConnectionEx(context.Context, N.PacketConn, adapter.InboundContext, N.CloseHandlerFunc) {
 }
 
-func newTestInbound(t *testing.T, timeout time.Duration) (*Inbound, *recordingRouter) {
+// inboundMode is one of the three inbounds NewInbound builds, with the
+// client password that reaches it.
+type inboundMode struct {
+	name           string
+	options        func(timeout badoption.Duration) option.ShadowsocksInboundOptions
+	clientPassword string
+}
+
+var inboundModes = []inboundMode{
+	{
+		name: "single",
+		options: func(timeout badoption.Duration) option.ShadowsocksInboundOptions {
+			return option.ShadowsocksInboundOptions{Method: testMethod, Password: testPSK, HandshakeTimeout: timeout}
+		},
+		clientPassword: testPSK,
+	},
+	{
+		name: "multi",
+		options: func(timeout badoption.Duration) option.ShadowsocksInboundOptions {
+			return option.ShadowsocksInboundOptions{
+				Method: testMethod, Password: testPSK, HandshakeTimeout: timeout,
+				Users: []option.ShadowsocksUser{{Name: "u", Password: testUPSK}},
+			}
+		},
+		clientPassword: testPSK + ":" + testUPSK,
+	},
+	{
+		name: "relay",
+		options: func(timeout badoption.Duration) option.ShadowsocksInboundOptions {
+			return option.ShadowsocksInboundOptions{
+				Method: testMethod, Password: testPSK, HandshakeTimeout: timeout,
+				Destinations: []option.ShadowsocksDestination{{
+					Name: "d", Password: testUPSK,
+					ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: 8388},
+				}},
+			}
+		},
+		clientPassword: testPSK + ":" + testUPSK,
+	},
+}
+
+// newTestInbound builds an inbound through NewInbound, as a config would,
+// and swaps its router for one that records what the service hands off.
+func newTestInbound(t *testing.T, mode inboundMode, timeout badoption.Duration) (adapter.Inbound, *recordingRouter) {
 	t.Helper()
-	router := &recordingRouter{conns: make(chan net.Conn, 1)}
-	in := &Inbound{
-		router:           router,
-		logger:           log.NewNOPFactory().Logger(),
-		handshakeTimeout: timeout,
-	}
-	service, err := shadowaead_2022.NewServiceWithPassword(testMethod, testPassword, 300,
-		adapter.NewLegacyUpstreamHandler(adapter.InboundContext{}, in.newConnection, in.newPacketConnection, in), nil)
+	in, err := NewInbound(context.Background(), nil, log.NewNOPFactory().Logger(), "ss-in", mode.options(timeout))
 	require.NoError(t, err)
-	in.service = service
+	router := &recordingRouter{conns: make(chan net.Conn, 1)}
+	switch typed := in.(type) {
+	case *Inbound:
+		typed.router = router
+	case *MultiInbound:
+		typed.router = router
+	case *RelayInbound:
+		typed.router = router
+	default:
+		t.Fatalf("unexpected inbound type %T", in)
+	}
 	return in, router
 }
 
@@ -84,29 +132,20 @@ func tcpPair(t *testing.T) (client, server net.Conn) {
 	return client, server
 }
 
-func serve(in *Inbound, server net.Conn) chan struct{} {
+func serve(in adapter.Inbound, server net.Conn) chan struct{} {
+	handler := in.(adapter.TCPInjectableInbound)
 	done := make(chan struct{})
 	go func() {
-		in.NewConnection(context.Background(), server, adapter.InboundContext{}, func(error) {})
+		handler.NewConnection(context.Background(), server, adapter.InboundContext{}, func(error) {})
 		close(done)
 	}()
 	return done
 }
 
-func TestHandshakeTimeoutClosesSilentConnection(t *testing.T) {
-	in, router := newTestInbound(t, 200*time.Millisecond)
-	client, server := tcpPair(t)
-
-	done := serve(in, server)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("connection without a request header was not closed")
-	}
-	require.Empty(t, router.conns)
-
-	// The inbound closed its end (with a reset on handshake failure), so the
-	// client's read fails before its own deadline.
+// requireClosedByServer asserts the server end was closed: the client's read
+// fails before the client's own deadline.
+func requireClosedByServer(t *testing.T, client net.Conn) {
+	t.Helper()
 	require.NoError(t, client.SetReadDeadline(time.Now().Add(time.Second)))
 	_, err := client.Read(make([]byte, 1))
 	require.Error(t, err)
@@ -116,37 +155,102 @@ func TestHandshakeTimeoutClosesSilentConnection(t *testing.T) {
 	}
 }
 
-func TestHandshakeDeadlineClearedAfterAuth(t *testing.T) {
-	timeout := 200 * time.Millisecond
-	in, router := newTestInbound(t, timeout)
-	client, server := tcpPair(t)
-	serve(in, server)
+func TestHandshakeTimeoutClosesSilentConnection(t *testing.T) {
+	for _, mode := range inboundModes {
+		t.Run(mode.name, func(t *testing.T) {
+			// The deadline lands in [timeout, 2*timeout).
+			in, router := newTestInbound(t, mode, badoption.Duration(100*time.Millisecond))
+			client, server := tcpPair(t)
 
-	method, err := shadowaead_2022.NewWithPassword(testMethod, testPassword, nil)
-	require.NoError(t, err)
-	ssClient := method.DialEarlyConn(client, M.ParseSocksaddrHostPort("example.com", 443))
-	_, err = ssClient.Write([]byte("first"))
-	require.NoError(t, err)
-
-	var routed net.Conn
-	select {
-	case routed = <-router.conns:
-	case <-time.After(5 * time.Second):
-		t.Fatal("authenticated connection was not routed")
+			done := serve(in, server)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("connection without a request header was not closed")
+			}
+			require.Empty(t, router.conns)
+			requireClosedByServer(t, client)
+		})
 	}
-	buf := make([]byte, 5)
-	_, err = io.ReadFull(routed, buf)
-	require.NoError(t, err)
-	require.Equal(t, "first", string(buf))
+}
 
-	// Idle past the handshake timeout; an uncleared deadline would fail the
-	// next read with a timeout.
-	time.Sleep(3 * timeout)
-	_, err = ssClient.Write([]byte("later"))
-	require.NoError(t, err)
-	_, err = io.ReadFull(routed, buf)
-	require.NoError(t, err)
-	require.Equal(t, "later", string(buf))
+func TestHandshakeDeadlineClearedAfterHandoff(t *testing.T) {
+	timeout := 100 * time.Millisecond
+	for _, mode := range inboundModes {
+		t.Run(mode.name, func(t *testing.T) {
+			in, router := newTestInbound(t, mode, badoption.Duration(timeout))
+			client, server := tcpPair(t)
+			serve(in, server)
+
+			method, err := shadowaead_2022.NewWithPassword(testMethod, mode.clientPassword, nil)
+			require.NoError(t, err)
+			ssClient := method.DialEarlyConn(client, M.ParseSocksaddrHostPort("example.com", 443))
+			_, err = ssClient.Write([]byte("first"))
+			require.NoError(t, err)
+
+			var routed net.Conn
+			select {
+			case routed = <-router.conns:
+			case <-time.After(5 * time.Second):
+				t.Fatal("connection was not handed off")
+			}
+			// The relay hands off the stream still encrypted for the
+			// destination, so only the single and multi modes see plaintext.
+			buf := make([]byte, 5)
+			_, err = io.ReadFull(routed, buf)
+			require.NoError(t, err)
+			if mode.name != "relay" {
+				require.Equal(t, "first", string(buf))
+			}
+
+			// Idle past the longest possible deadline; one left in place would
+			// fail the next read with a timeout.
+			time.Sleep(3 * timeout)
+			_, err = ssClient.Write([]byte("later"))
+			require.NoError(t, err)
+			n, err := routed.Read(buf)
+			require.NoError(t, err)
+			require.Positive(t, n)
+		})
+	}
+}
+
+func TestHandshakeTimeoutNegativeDisables(t *testing.T) {
+	in, router := newTestInbound(t, inboundModes[0], badoption.Duration(-time.Second))
+	_, server := tcpPair(t)
+
+	done := serve(in, server)
+	select {
+	case <-done:
+		t.Fatal("connection was closed with the handshake deadline disabled")
+	case <-time.After(500 * time.Millisecond):
+	}
+	require.Empty(t, router.conns)
+}
+
+// noDeadlineConn stands in for a stream injected through a detour whose
+// SetReadDeadline does not work, such as a naive HTTP/2 stream.
+type noDeadlineConn struct {
+	net.Conn
+}
+
+func (c *noDeadlineConn) SetReadDeadline(time.Time) error { return errors.ErrUnsupported }
+
+func (c *noDeadlineConn) NeedAdditionalReadDeadline() bool { return true }
+
+var _ deadline.WithoutReadDeadline = (*noDeadlineConn)(nil)
+
+func TestHandshakeTimeoutWrapsConnWithoutDeadline(t *testing.T) {
+	in, _ := newTestInbound(t, inboundModes[0], badoption.Duration(100*time.Millisecond))
+	client, server := tcpPair(t)
+
+	done := serve(in, &noDeadlineConn{server})
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection without read-deadline support was not closed")
+	}
+	requireClosedByServer(t, client)
 }
 
 func TestHandshakeDeadlineJitter(t *testing.T) {
@@ -163,13 +267,13 @@ func TestHandshakeDeadlineJitter(t *testing.T) {
 }
 
 func TestResolveHandshakeTimeout(t *testing.T) {
-	require.Equal(t, defaultHandshakeTimeout, resolveHandshakeTimeout(0))
+	require.Equal(t, 30*time.Second, resolveHandshakeTimeout(0))
 	require.Equal(t, time.Duration(0), resolveHandshakeTimeout(badoption.Duration(-time.Second)))
 	require.Equal(t, 5*time.Second, resolveHandshakeTimeout(badoption.Duration(5*time.Second)))
 }
 
 func TestHandshakeTimeoutOptionParses(t *testing.T) {
 	var opts option.ShadowsocksInboundOptions
-	require.NoError(t, json.Unmarshal([]byte(`{"method":"`+testMethod+`","password":"`+testPassword+`","handshake_timeout":"45s"}`), &opts))
+	require.NoError(t, json.Unmarshal([]byte(`{"method":"`+testMethod+`","password":"`+testPSK+`","handshake_timeout":"45s"}`), &opts))
 	require.Equal(t, 45*time.Second, time.Duration(opts.HandshakeTimeout))
 }

@@ -143,8 +143,8 @@ func (h *MultiInbound) UpdateUsers(users []string, uPSKs []string) error {
 
 //nolint:staticcheck
 func (h *MultiInbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	ctx = startHandshake(ctx, conn, h.handshakeTimeout)
-	err := h.service.NewConnection(ctx, conn, adapter.UpstreamMetadata(metadata))
+	ctx, serviceConn := startHandshake(ctx, conn, h.handshakeTimeout)
+	err := h.service.NewConnection(ctx, serviceConn, adapter.UpstreamMetadata(metadata))
 	N.CloseOnHandshakeFailure(conn, onClose, err)
 	if err != nil {
 		if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {

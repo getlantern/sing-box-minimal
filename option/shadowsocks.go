@@ -12,9 +12,10 @@ type ShadowsocksInboundOptions struct {
 	Multiplex    *InboundMultiplexOptions `json:"multiplex,omitempty"`
 	Managed      bool                     `json:"managed,omitempty"`
 	// HandshakeTimeout bounds how long a TCP connection may stay open before
-	// the client's request header has been read; each connection gets a
-	// random deadline between it and twice it. Zero selects the default;
-	// a negative value disables the deadline.
+	// the service has read the client's request header (in relay mode, the
+	// identity header); each connection gets a random deadline between it
+	// and twice it. Zero selects the default; a negative value disables the
+	// deadline.
 	HandshakeTimeout badoption.Duration `json:"handshake_timeout,omitempty"`
 }
 

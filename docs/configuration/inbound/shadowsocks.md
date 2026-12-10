@@ -94,7 +94,7 @@ Defaults to `false`. Enable this when the inbound is managed by the [SSM API](/c
 
 #### handshake_timeout
 
-How long a TCP connection may wait for the client's request header before the server closes it. Each connection's deadline is drawn at random between this value and twice it.
+How long a TCP connection may wait for the client's request header before the server closes it. In relay mode the deadline covers the identity header that selects the destination; the rest of the stream is the destination's to check. Each connection's deadline is drawn at random between this value and twice it.
 
 `30s` is used by default. A negative value disables the deadline.
 
