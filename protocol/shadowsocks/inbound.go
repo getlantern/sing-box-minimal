@@ -114,6 +114,9 @@ func (h *Inbound) Close() error {
 func (h *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
 	ctx, serviceConn := startHandshake(ctx, conn, h.handshakeTimeout)
 	err := h.service.NewConnection(ctx, serviceConn, adapter.UpstreamMetadata(metadata))
+	if err != nil {
+		finishHandshake(ctx, h.logger)
+	}
 	N.CloseOnHandshakeFailure(conn, onClose, err)
 	if err != nil {
 		if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {

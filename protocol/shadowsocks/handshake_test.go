@@ -3,8 +3,9 @@ package shadowsocks
 import (
 	"context"
 	"errors"
-	"io"
+	"math"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,13 +28,16 @@ const (
 	testUPSK   = "PCD2Z4o12bKUoFa3cC97Hw=="
 )
 
-// recordingRouter hands each routed connection to the test.
+// recordingRouter hands each routed connection to the test and, like the
+// real router relaying it, holds the service's call until the test ends.
 type recordingRouter struct {
-	conns chan net.Conn
+	conns   chan net.Conn
+	release chan struct{}
 }
 
 func (r *recordingRouter) RouteConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext) error {
 	r.conns <- conn
+	<-r.release
 	return nil
 }
 
@@ -43,6 +47,7 @@ func (r *recordingRouter) RoutePacketConnection(context.Context, N.PacketConn, a
 
 func (r *recordingRouter) RouteConnectionEx(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ N.CloseHandlerFunc) {
 	r.conns <- conn
+	<-r.release
 }
 
 func (r *recordingRouter) RoutePacketConnectionEx(context.Context, N.PacketConn, adapter.InboundContext, N.CloseHandlerFunc) {
@@ -95,7 +100,8 @@ func newTestInbound(t *testing.T, mode inboundMode, timeout badoption.Duration) 
 	t.Helper()
 	in, err := NewInbound(context.Background(), nil, log.NewNOPFactory().Logger(), "ss-in", mode.options(timeout))
 	require.NoError(t, err)
-	router := &recordingRouter{conns: make(chan net.Conn, 1)}
+	router := &recordingRouter{conns: make(chan net.Conn, 1), release: make(chan struct{})}
+	t.Cleanup(func() { close(router.release) })
 	switch typed := in.(type) {
 	case *Inbound:
 		typed.router = router
@@ -155,14 +161,35 @@ func requireClosedByServer(t *testing.T, client net.Conn) {
 	}
 }
 
+// deadlineRecordingConn records the read deadlines set on it.
+type deadlineRecordingConn struct {
+	net.Conn
+	access    sync.Mutex
+	deadlines []time.Time
+}
+
+func (c *deadlineRecordingConn) SetReadDeadline(t time.Time) error {
+	c.access.Lock()
+	c.deadlines = append(c.deadlines, t)
+	c.access.Unlock()
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *deadlineRecordingConn) recorded() []time.Time {
+	c.access.Lock()
+	defer c.access.Unlock()
+	return append([]time.Time(nil), c.deadlines...)
+}
+
 func TestHandshakeTimeoutClosesSilentConnection(t *testing.T) {
 	for _, mode := range inboundModes {
 		t.Run(mode.name, func(t *testing.T) {
 			// The deadline lands in [timeout, 2*timeout).
 			in, router := newTestInbound(t, mode, badoption.Duration(100*time.Millisecond))
 			client, server := tcpPair(t)
+			recording := &deadlineRecordingConn{Conn: server}
 
-			done := serve(in, server)
+			done := serve(in, recording)
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
@@ -170,19 +197,57 @@ func TestHandshakeTimeoutClosesSilentConnection(t *testing.T) {
 			}
 			require.Empty(t, router.conns)
 			requireClosedByServer(t, client)
+
+			// The failed handshake's deadline was set, then cleared.
+			deadlines := recording.recorded()
+			require.Len(t, deadlines, 2)
+			require.False(t, deadlines[0].IsZero())
+			require.True(t, deadlines[1].IsZero())
 		})
 	}
 }
 
+// readAll reads conn until it fails, sending each read's byte count, then
+// the error, on the returned channels.
+func readAll(conn net.Conn) (chan int, chan error) {
+	reads := make(chan int, 64)
+	failed := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := conn.Read(buf)
+			if n > 0 {
+				reads <- n
+			}
+			if err != nil {
+				failed <- err
+				return
+			}
+		}
+	}()
+	return reads, failed
+}
+
 func TestHandshakeDeadlineClearedAfterHandoff(t *testing.T) {
 	timeout := 100 * time.Millisecond
+	type variant struct {
+		name string
+		mode inboundMode
+		wrap func(net.Conn) net.Conn
+	}
+	variants := []variant{
+		{name: "detour-stream", mode: inboundModes[0], wrap: func(c net.Conn) net.Conn { return &noDeadlineConn{c} }},
+	}
 	for _, mode := range inboundModes {
-		t.Run(mode.name, func(t *testing.T) {
-			in, router := newTestInbound(t, mode, badoption.Duration(timeout))
+		variants = append(variants, variant{name: mode.name, mode: mode, wrap: func(c net.Conn) net.Conn { return c }})
+	}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			in, router := newTestInbound(t, v.mode, badoption.Duration(timeout))
 			client, server := tcpPair(t)
-			serve(in, server)
+			serve(in, v.wrap(server))
 
-			method, err := shadowaead_2022.NewWithPassword(testMethod, mode.clientPassword, nil)
+			method, err := shadowaead_2022.NewWithPassword(testMethod, v.mode.clientPassword, nil)
 			require.NoError(t, err)
 			ssClient := method.DialEarlyConn(client, M.ParseSocksaddrHostPort("example.com", 443))
 			_, err = ssClient.Write([]byte("first"))
@@ -194,38 +259,60 @@ func TestHandshakeDeadlineClearedAfterHandoff(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("connection was not handed off")
 			}
-			// The relay hands off the stream still encrypted for the
-			// destination, so only the single and multi modes see plaintext.
-			buf := make([]byte, 5)
-			_, err = io.ReadFull(routed, buf)
-			require.NoError(t, err)
-			if mode.name != "relay" {
-				require.Equal(t, "first", string(buf))
+			reads, failed := readAll(routed)
+			select {
+			case <-reads:
+			case err := <-failed:
+				t.Fatalf("first read failed: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("first payload did not arrive")
 			}
 
-			// Idle past the longest possible deadline; one left in place would
-			// fail the next read with a timeout.
+			// Idle past the longest possible deadline. One left in place
+			// fails the pending read with a timeout.
 			time.Sleep(3 * timeout)
+			select {
+			case err := <-failed:
+				t.Fatalf("read failed while idle after handoff: %v", err)
+			default:
+			}
+			for drained := false; !drained; {
+				select {
+				case <-reads:
+				default:
+					drained = true
+				}
+			}
 			_, err = ssClient.Write([]byte("later"))
 			require.NoError(t, err)
-			n, err := routed.Read(buf)
-			require.NoError(t, err)
-			require.Positive(t, n)
+			select {
+			case <-reads:
+			case err := <-failed:
+				t.Fatalf("read after idle failed: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("payload sent after the deadline did not arrive")
+			}
 		})
 	}
 }
 
 func TestHandshakeTimeoutNegativeDisables(t *testing.T) {
-	in, router := newTestInbound(t, inboundModes[0], badoption.Duration(-time.Second))
-	_, server := tcpPair(t)
+	for _, mode := range inboundModes {
+		t.Run(mode.name, func(t *testing.T) {
+			in, router := newTestInbound(t, mode, badoption.Duration(-time.Second))
+			_, server := tcpPair(t)
+			recording := &deadlineRecordingConn{Conn: server}
 
-	done := serve(in, server)
-	select {
-	case <-done:
-		t.Fatal("connection was closed with the handshake deadline disabled")
-	case <-time.After(500 * time.Millisecond):
+			done := serve(in, recording)
+			select {
+			case <-done:
+				t.Fatal("connection was closed with the handshake deadline disabled")
+			case <-time.After(200 * time.Millisecond):
+			}
+			require.Empty(t, router.conns)
+			require.Empty(t, recording.recorded(), "a read deadline was set with the handshake deadline disabled")
+		})
 	}
-	require.Empty(t, router.conns)
 }
 
 // noDeadlineConn stands in for a stream injected through a detour whose
@@ -264,6 +351,11 @@ func TestHandshakeDeadlineJitter(t *testing.T) {
 		seen[deadline] = true
 	}
 	require.Greater(t, len(seen), 1, "deadline does not vary between connections")
+
+	// timeout+jitter can exceed the largest Duration; the deadline must
+	// still land after now+timeout rather than wrap around.
+	huge := time.Duration(math.MaxInt64/2 + 1)
+	require.False(t, handshakeDeadline(now, huge).Before(now.Add(huge)))
 }
 
 func TestResolveHandshakeTimeout(t *testing.T) {

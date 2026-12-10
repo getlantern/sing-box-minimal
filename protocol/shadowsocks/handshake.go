@@ -65,7 +65,8 @@ func startHandshake(ctx context.Context, conn net.Conn, timeout time.Duration) (
 // call the inbound's connection handler with a context derived from the one
 // startHandshake returned, once they have read the client's request header
 // (in relay mode, the identity header that selects the destination), and
-// before any payload is relayed.
+// before any payload is relayed. The inbound also calls it when the service
+// fails, which stops the timer of a software deadline wrapper.
 func finishHandshake(ctx context.Context, logger log.ContextLogger) {
 	conn, ok := ctx.Value(handshakeConnKey{}).(net.Conn)
 	if !ok {
