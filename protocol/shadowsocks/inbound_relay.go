@@ -25,7 +25,10 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-var _ adapter.TCPInjectableInbound = (*RelayInbound)(nil)
+var (
+	_ adapter.TCPInjectableInbound = (*RelayInbound)(nil)
+	_ adapter.PacketBatchHandler   = (*RelayInbound)(nil)
+)
 
 type RelayInbound struct {
 	inbound.Adapter
@@ -124,6 +127,10 @@ func (h *RelayInbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 	if err != nil {
 		h.logger.Error(E.Cause(err, "process packet from ", source))
 	}
+}
+
+func (h *RelayInbound) NewPacketBatch(buffers []*buf.Buffer, sources []M.Socksaddr) {
+	newPacketBatch(h.ctx, h.logger, h.service, h.listener.PacketWriter(), buffers, sources)
 }
 
 func (h *RelayInbound) newConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {

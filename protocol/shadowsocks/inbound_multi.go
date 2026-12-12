@@ -31,6 +31,7 @@ import (
 var (
 	_ adapter.TCPInjectableInbound = (*MultiInbound)(nil)
 	_ adapter.ManagedSSMServer     = (*MultiInbound)(nil)
+	_ adapter.PacketBatchHandler   = (*MultiInbound)(nil)
 )
 
 type MultiInbound struct {
@@ -164,6 +165,10 @@ func (h *MultiInbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 	if err != nil {
 		h.logger.Error(E.Cause(err, "process packet from ", source))
 	}
+}
+
+func (h *MultiInbound) NewPacketBatch(buffers []*buf.Buffer, sources []M.Socksaddr) {
+	newPacketBatch(h.ctx, h.logger, h.service, h.listener.PacketWriter(), buffers, sources)
 }
 
 func (h *MultiInbound) newConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext) error {
