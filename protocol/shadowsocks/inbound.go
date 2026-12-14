@@ -18,6 +18,7 @@ import (
 	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
@@ -44,7 +45,10 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 	}
 }
 
-var _ adapter.TCPInjectableInbound = (*Inbound)(nil)
+var (
+	_ adapter.TCPInjectableInbound = (*Inbound)(nil)
+	_ adapter.PacketBatchHandler   = (*Inbound)(nil)
+)
 
 type Inbound struct {
 	inbound.Adapter
@@ -131,7 +135,34 @@ func (h *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata ada
 func (h *Inbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 	err := h.service.NewPacket(h.ctx, &stubPacketConn{h.listener.PacketWriter()}, buffer, M.Metadata{Source: source})
 	if err != nil {
+		buffer.Release()
 		h.logger.Error(E.Cause(err, "process packet from ", source))
+	}
+}
+
+func (h *Inbound) NewPacketBatch(buffers []*buf.Buffer, sources []M.Socksaddr) {
+	newPacketBatch(h.ctx, h.logger, h.service, h.listener.PacketWriter(), buffers, sources)
+}
+
+// newPacketBatch hands a batch the listener read to the service one packet
+// at a time, in the order read, as NewPacket does, under each service's own
+// validation and session rules. The batch saves the listener a syscall and
+// a wakeup per packet.
+//
+//nolint:staticcheck
+func newPacketBatch(ctx context.Context, logger logger.ContextLogger, service N.UDPHandler, writer N.PacketWriter, buffers []*buf.Buffer, sources []M.Socksaddr) {
+	if len(buffers) != len(sources) {
+		buf.ReleaseMulti(buffers)
+		return
+	}
+	conn := &stubPacketConn{writer}
+	for index, buffer := range buffers {
+		err := service.NewPacket(ctx, conn, buffer, M.Metadata{Source: sources[index]})
+		if err != nil {
+			// The services hand a buffer on only when they return nil.
+			buffer.Release()
+			logger.Error(E.Cause(err, "process packet from ", sources[index]))
+		}
 	}
 }
 
@@ -152,7 +183,10 @@ func (h *Inbound) newPacketConnection(ctx context.Context, conn N.PacketConn, me
 	return h.router.RoutePacketConnection(ctx, conn, metadata)
 }
 
-var _ N.PacketConn = (*stubPacketConn)(nil)
+var (
+	_ N.PacketConn              = (*stubPacketConn)(nil)
+	_ N.PacketBatchWriteCreator = (*stubPacketConn)(nil)
+)
 
 type stubPacketConn struct {
 	N.PacketWriter
@@ -160,6 +194,12 @@ type stubPacketConn struct {
 
 func (c *stubPacketConn) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err error) {
 	panic("stub!")
+}
+
+// CreatePacketBatchWriter exposes the listener's batch writer, so a
+// session's downlink can go back to the listener a batch at a time.
+func (c *stubPacketConn) CreatePacketBatchWriter() (N.PacketBatchWriter, bool) {
+	return bufio.CreatePacketBatchWriter(c.PacketWriter)
 }
 
 func (c *stubPacketConn) Close() error {
