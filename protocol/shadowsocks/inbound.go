@@ -135,6 +135,7 @@ func (h *Inbound) NewConnection(ctx context.Context, conn net.Conn, metadata ada
 func (h *Inbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 	err := h.service.NewPacket(h.ctx, &stubPacketConn{h.listener.PacketWriter()}, buffer, M.Metadata{Source: source})
 	if err != nil {
+		buffer.Release()
 		h.logger.Error(E.Cause(err, "process packet from ", source))
 	}
 }
@@ -144,10 +145,9 @@ func (h *Inbound) NewPacketBatch(buffers []*buf.Buffer, sources []M.Socksaddr) {
 }
 
 // newPacketBatch hands a batch the listener read to the service one packet
-// at a time, in the order read, as NewPacket does: each is decrypted,
-// checked against its session's replay window and queued to its session
-// alone, as before. The batch saves the listener a syscall and a wakeup
-// per packet.
+// at a time, in the order read, as NewPacket does, under each service's own
+// validation and session rules. The batch saves the listener a syscall and
+// a wakeup per packet.
 //
 //nolint:staticcheck
 func newPacketBatch(ctx context.Context, logger logger.ContextLogger, service N.UDPHandler, writer N.PacketWriter, buffers []*buf.Buffer, sources []M.Socksaddr) {
@@ -159,6 +159,8 @@ func newPacketBatch(ctx context.Context, logger logger.ContextLogger, service N.
 	for index, buffer := range buffers {
 		err := service.NewPacket(ctx, conn, buffer, M.Metadata{Source: sources[index]})
 		if err != nil {
+			// The services hand a buffer on only when they return nil.
+			buffer.Release()
 			logger.Error(E.Cause(err, "process packet from ", sources[index]))
 		}
 	}

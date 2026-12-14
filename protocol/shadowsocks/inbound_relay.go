@@ -125,6 +125,7 @@ func (h *RelayInbound) NewConnection(ctx context.Context, conn net.Conn, metadat
 func (h *RelayInbound) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 	err := h.service.NewPacket(h.ctx, &stubPacketConn{h.listener.PacketWriter()}, buffer, M.Metadata{Source: source})
 	if err != nil {
+		buffer.Release()
 		h.logger.Error(E.Cause(err, "process packet from ", source))
 	}
 }

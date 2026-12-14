@@ -58,6 +58,8 @@ func newPacketTestInbound(t *testing.T, mode inboundMode) (adapter.Inbound, *pac
 		typed.router = router
 	case *MultiInbound:
 		typed.router = router
+	case *RelayInbound:
+		typed.router = router
 	default:
 		t.Fatalf("unexpected inbound type %T", in)
 	}
@@ -219,6 +221,36 @@ func TestInboundPacketBatchMismatchedReleases(t *testing.T) {
 	case <-router.conns:
 		t.Fatal("a mismatched batch was handled")
 	case <-time.After(50 * time.Millisecond):
+	}
+	for i, buffer := range buffers {
+		require.Zero(t, buffer.Cap(), "buffer %d of a mismatched batch wasn't released", i)
+	}
+}
+
+// A packet the service refuses is released, in a batch and alone.
+func TestInboundReleasesRefusedPackets(t *testing.T) {
+	t.Parallel()
+	for _, mode := range inboundModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			in, _ := newPacketTestInbound(t, mode)
+			source := M.ParseSocksaddr("127.0.0.1:1")
+			refused := func() *buf.Buffer {
+				buffer := buf.NewPacket()
+				buffer.Extend(8)
+				return buffer
+			}
+			batch := []*buf.Buffer{refused(), refused()}
+			in.(adapter.PacketBatchHandler).NewPacketBatch(batch, []M.Socksaddr{source, source})
+			for i, buffer := range batch {
+				require.Zero(t, buffer.Cap(), "refused packet %d of a batch wasn't released", i)
+			}
+			single := refused()
+			in.(interface {
+				NewPacket(*buf.Buffer, M.Socksaddr)
+			}).NewPacket(single, source)
+			require.Zero(t, single.Cap(), "a refused packet wasn't released")
+		})
 	}
 }
 
