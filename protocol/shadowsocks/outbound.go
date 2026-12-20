@@ -85,16 +85,20 @@ func checkMethod(method, password string) error {
 		return E.New("missing password")
 	}
 	keys := strings.Split(password, ":")
-	if method == "2022-blake3-chacha20-poly1305" && len(keys) > 1 {
-		return E.New("Shadowsocks 2022 EIH support only available in AES ciphers")
-	}
-	for _, key := range keys {
-		decoded, err := base64.StdEncoding.DecodeString(key)
+	decoded := make([][]byte, len(keys))
+	for i, key := range keys {
+		var err error
+		decoded[i], err = base64.StdEncoding.DecodeString(key)
 		if err != nil {
 			return E.Cause(err, "decode key")
 		}
-		if len(decoded) != size {
-			return E.New("bad key length, required ", size, ", got ", len(decoded))
+	}
+	if method == "2022-blake3-chacha20-poly1305" && len(keys) > 1 {
+		return E.New("Shadowsocks 2022 EIH support only available in AES ciphers")
+	}
+	for _, key := range decoded {
+		if len(key) != size {
+			return E.New("bad key length, required ", size, ", got ", len(key))
 		}
 	}
 	return nil

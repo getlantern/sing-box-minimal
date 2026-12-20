@@ -113,6 +113,7 @@ func TestOutboundRejectsBadMethods(t *testing.T) {
 		{"chacha with EIH", "2022-blake3-chacha20-poly1305", psk(32) + ":" + psk(32), "EIH support only available in AES ciphers"},
 		{"no 2022 key", "2022-blake3-aes-128-gcm", "", "missing password"},
 		{"undecodable key", "2022-blake3-aes-128-gcm", "not base64!", "decode key"},
+		{"undecodable key before EIH", "2022-blake3-chacha20-poly1305", "bad!:" + psk(32), "decode key"},
 		{"unknown method", "aes-512-gcm", "password", "unknown method: aes-512-gcm"},
 		{"undocumented none alias", "plain", "", "unknown method: plain"},
 	} {
