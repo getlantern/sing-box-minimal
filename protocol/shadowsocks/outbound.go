@@ -2,7 +2,9 @@ package shadowsocks
 
 import (
 	"context"
+	"encoding/base64"
 	"net"
+	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -13,7 +15,10 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/transport/sip003"
 	"github.com/sagernet/sing-shadowsocks"
+	"github.com/sagernet/sing-shadowsocks/shadowaead"
+	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
 	"github.com/sagernet/sing-shadowsocks/shadowimpl"
+	"github.com/sagernet/sing-shadowsocks/shadowstream"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -48,7 +53,51 @@ type Outbound struct {
 // goroutines, as the DNS transport's shared connection is, could otherwise
 // reuse a nonce.
 func newMethod(ctx context.Context, options option.ShadowsocksOutboundOptions) (shadowsocks.Method, error) {
+	if err := checkMethod(options.Method, options.Password); err != nil {
+		return nil, err
+	}
 	return shadowimpl.FetchMethod(options.Method, options.Password, ntp.TimeFuncFromContext(ctx))
+}
+
+// keySizes2022 are the PSK sizes the Shadowsocks 2022 methods require.
+var keySizes2022 = map[string]int{
+	"2022-blake3-aes-128-gcm":       16,
+	"2022-blake3-aes-256-gcm":       32,
+	"2022-blake3-chacha20-poly1305": 32,
+}
+
+// checkMethod refuses, with sing-shadowsocks2's errors, what it refused and
+// sing-shadowsocks would accept or word differently: unknown methods,
+// including the none aliases sing-box doesn't document, and 2022 keys of the
+// wrong size, which sing-shadowsocks hashes to size, so
+// a config that names the wrong method would start, then fail every session
+// against a server that checks.
+func checkMethod(method, password string) error {
+	if method != "none" && !common.Contains(shadowstream.List, method) &&
+		!common.Contains(shadowaead.List, method) && !common.Contains(shadowaead_2022.List, method) {
+		return E.New("unknown method: ", method)
+	}
+	size, is2022 := keySizes2022[method]
+	if !is2022 {
+		return nil
+	}
+	if password == "" {
+		return E.New("missing password")
+	}
+	keys := strings.Split(password, ":")
+	if method == "2022-blake3-chacha20-poly1305" && len(keys) > 1 {
+		return E.New("Shadowsocks 2022 EIH support only available in AES ciphers")
+	}
+	for _, key := range keys {
+		decoded, err := base64.StdEncoding.DecodeString(key)
+		if err != nil {
+			return E.Cause(err, "decode key")
+		}
+		if len(decoded) != size {
+			return E.New("bad key length, required ", size, ", got ", len(decoded))
+		}
+	}
+	return nil
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksOutboundOptions) (adapter.Outbound, error) {
