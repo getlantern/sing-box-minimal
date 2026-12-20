@@ -12,13 +12,15 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/transport/sip003"
-	"github.com/sagernet/sing-shadowsocks2"
+	"github.com/sagernet/sing-shadowsocks"
+	"github.com/sagernet/sing-shadowsocks/shadowimpl"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/common/ntp"
 	"github.com/sagernet/sing/common/uot"
 )
 
@@ -39,10 +41,18 @@ type Outbound struct {
 	multiplexDialer *mux.Client
 }
 
+// newMethod builds the outbound's cipher with sing-shadowsocks, the library
+// the inbound uses, rather than upstream's sing-shadowsocks2, so client and
+// server share one fork: its 2022 UDP sessions serialize their nonce draws,
+// which sing-shadowsocks2's don't, and a session written from several
+// goroutines, as the DNS transport's shared connection is, could otherwise
+// reuse a nonce.
+func newMethod(ctx context.Context, options option.ShadowsocksOutboundOptions) (shadowsocks.Method, error) {
+	return shadowimpl.FetchMethod(options.Method, options.Password, ntp.TimeFuncFromContext(ctx))
+}
+
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksOutboundOptions) (adapter.Outbound, error) {
-	method, err := shadowsocks.CreateMethod(ctx, options.Method, shadowsocks.MethodOptions{
-		Password: options.Password,
-	})
+	method, err := newMethod(ctx, options)
 	if err != nil {
 		return nil, err
 	}
