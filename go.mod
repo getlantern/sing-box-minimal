@@ -204,4 +204,4 @@ replace github.com/sagernet/sing-quic => github.com/getlantern/sing-quic v0.7.1-
 
 // The Shadowsocks inbound and outbound both use sing-shadowsocks; the fork
 // serializes 2022 UDP nonce draws and batches the inbound's UDP replies.
-replace github.com/sagernet/sing-shadowsocks => github.com/getlantern/sing-shadowsocks v0.2.8-lantern.6
+replace github.com/sagernet/sing-shadowsocks => github.com/getlantern/sing-shadowsocks v0.2.8-lantern.7

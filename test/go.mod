@@ -218,4 +218,4 @@ replace github.com/metacubex/utls => github.com/getlantern/utls-metacubex v1.8.7
 
 replace github.com/sagernet/sing-quic => github.com/getlantern/sing-quic v0.7.1-lantern
 
-replace github.com/sagernet/sing-shadowsocks => github.com/getlantern/sing-shadowsocks v0.2.8-lantern.6
+replace github.com/sagernet/sing-shadowsocks => github.com/getlantern/sing-shadowsocks v0.2.8-lantern.7
