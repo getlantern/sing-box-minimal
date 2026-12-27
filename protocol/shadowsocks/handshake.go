@@ -6,9 +6,11 @@ import (
 	"net"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/common/bufio/deadline"
 	"github.com/sagernet/sing/common/json/badoption"
+	N "github.com/sagernet/sing/common/network"
 )
 
 // defaultHandshakeTimeout is how long an inbound TCP connection may wait for
@@ -75,4 +77,27 @@ func finishHandshake(ctx context.Context, logger log.ContextLogger) {
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		logger.DebugContext(ctx, "clear handshake deadline: ", err)
 	}
+}
+
+type onCloseKey struct{}
+
+// withOnClose returns a context recording the close handler an inbound was
+// given with a connection, so routeConnection can hand it to the router.
+func withOnClose(ctx context.Context, onClose N.CloseHandlerFunc) context.Context {
+	if onClose == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, onCloseKey{}, onClose)
+}
+
+// routeConnection hands a connection the service has accepted to the router
+// and returns once it is routed. The router relays on its own goroutines,
+// closes the connection and calls the close handler recorded by withOnClose,
+// also when it fails to route. The services call the inbound's connection
+// handler on the goroutine that read the request header; returning here ends
+// that goroutine, whose stack the handshake has grown, instead of leaving it
+// parked for as long as the connection is open.
+func routeConnection(ctx context.Context, router adapter.ConnectionRouterEx, conn net.Conn, metadata adapter.InboundContext) {
+	onClose, _ := ctx.Value(onCloseKey{}).(N.CloseHandlerFunc)
+	router.RouteConnectionEx(ctx, conn, metadata, onClose)
 }

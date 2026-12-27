@@ -27,8 +27,8 @@ const (
 	testUPSK   = "PCD2Z4o12bKUoFa3cC97Hw=="
 )
 
-// recordingRouter hands each routed connection to the test and, like the
-// real router relaying it, holds the service's call until the test ends.
+// recordingRouter hands each routed connection to the test and holds the
+// service's call until the test ends.
 type recordingRouter struct {
 	conns   chan net.Conn
 	release chan struct{}
@@ -101,6 +101,12 @@ func newTestInbound(t *testing.T, mode inboundMode, timeout badoption.Duration) 
 	require.NoError(t, err)
 	router := &recordingRouter{conns: make(chan net.Conn, 1), release: make(chan struct{})}
 	t.Cleanup(func() { close(router.release) })
+	setRouter(t, in, router)
+	return in, router
+}
+
+func setRouter(t *testing.T, in adapter.Inbound, router adapter.ConnectionRouterEx) {
+	t.Helper()
 	switch typed := in.(type) {
 	case *Inbound:
 		typed.router = router
@@ -111,7 +117,64 @@ func newTestInbound(t *testing.T, mode inboundMode, timeout badoption.Duration) 
 	default:
 		t.Fatalf("unexpected inbound type %T", in)
 	}
-	return in, router
+}
+
+// handoffRouter returns from RouteConnectionEx at once, as the real router
+// does once its relay goroutines run, and hands the test the close handler
+// it was given.
+type handoffRouter struct {
+	recordingRouter
+	onClose chan N.CloseHandlerFunc
+}
+
+func (r *handoffRouter) RouteConnectionEx(_ context.Context, _ net.Conn, _ adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	r.onClose <- onClose
+}
+
+// The goroutine that handles a connection ends when the connection is
+// routed, rather than staying for the connection's life, and the close
+// handler it came with is left to the router: an inbound that detours here
+// takes that call as the end of the connection.
+func TestRoutedConnectionEndsHandlerAndPassesCloseHandler(t *testing.T) {
+	for _, mode := range inboundModes {
+		t.Run(mode.name, func(t *testing.T) {
+			in, _ := newTestInbound(t, mode, 0)
+			router := &handoffRouter{onClose: make(chan N.CloseHandlerFunc, 1)}
+			setRouter(t, in, router)
+			client, server := tcpPair(t)
+			closed := make(chan error, 1)
+			returned := make(chan struct{})
+			go func() {
+				in.(adapter.TCPInjectableInbound).NewConnection(context.Background(), server, adapter.InboundContext{}, func(err error) { closed <- err })
+				close(returned)
+			}()
+
+			method, err := shadowaead_2022.NewWithPassword(testMethod, mode.clientPassword, nil)
+			require.NoError(t, err)
+			_, err = method.DialEarlyConn(client, M.ParseSocksaddrHostPort("example.com", 443)).Write([]byte("first"))
+			require.NoError(t, err)
+
+			var onClose N.CloseHandlerFunc
+			select {
+			case onClose = <-router.onClose:
+			case <-time.After(5 * time.Second):
+				t.Fatal("connection was not handed off")
+			}
+			select {
+			case <-returned:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the handler did not return after the handoff")
+			}
+			select {
+			case err := <-closed:
+				t.Fatalf("close handler called at the handoff: %v", err)
+			default:
+			}
+			require.NotNil(t, onClose, "the router was not given the close handler")
+			onClose(errors.New("relay ended"))
+			require.EqualError(t, <-closed, "relay ended")
+		})
+	}
 }
 
 // tcpPair returns the two ends of a loopback TCP connection, so deadlines

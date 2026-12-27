@@ -106,18 +106,18 @@ func (h *RelayInbound) Close() error {
 
 //nolint:staticcheck
 func (h *RelayInbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
-	ctx, serviceConn := startHandshake(ctx, conn, h.handshakeTimeout)
+	ctx, serviceConn := startHandshake(withOnClose(ctx, onClose), conn, h.handshakeTimeout)
 	err := h.service.NewConnection(ctx, serviceConn, adapter.UpstreamMetadata(metadata))
-	if err != nil {
-		finishHandshake(ctx, h.logger)
+	if err == nil {
+		// Routed: the router closes the connection and calls onClose.
+		return
 	}
+	finishHandshake(ctx, h.logger)
 	N.CloseOnHandshakeFailure(conn, onClose, err)
-	if err != nil {
-		if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {
-			h.logger.DebugContext(ctx, "connection closed: ", err)
-		} else {
-			h.logger.ErrorContext(ctx, E.Cause(err, "process connection from ", metadata.Source))
-		}
+	if E.IsClosedOrCanceled(err) || E.IsTimeout(err) {
+		h.logger.DebugContext(ctx, "connection closed: ", err)
+	} else {
+		h.logger.ErrorContext(ctx, E.Cause(err, "process connection from ", metadata.Source))
 	}
 }
 
@@ -152,7 +152,8 @@ func (h *RelayInbound) newConnection(ctx context.Context, conn net.Conn, metadat
 	//nolint:staticcheck
 	metadata.InboundDetour = h.listener.ListenOptions().Detour
 	//nolint:staticcheck
-	return h.router.RouteConnection(ctx, conn, metadata)
+	routeConnection(ctx, h.router, conn, metadata)
+	return nil
 }
 
 func (h *RelayInbound) newPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext) error {
